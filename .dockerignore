@@ -1,0 +1,14 @@
+.git
+.venv
+.env
+.env.*
+!.env.example
+!.env.production.example
+**/__pycache__
+*.pyc
+staticfiles
+.pytest_cache
+.config
+.npmrc
+docker-compose*.yml
+deploy

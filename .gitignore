@@ -1,0 +1,25 @@
+# Secrets / local configuration
+.env
+.env.*
+!.env.example
+!.env.production.example
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Build output
+staticfiles/
+*.log
+
+# Sandbox / editor
+.config/
+.npmrc
+.idea/
+.vscode/
+**/migrations/**

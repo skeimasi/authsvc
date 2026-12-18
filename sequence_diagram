@@ -1,0 +1,188 @@
+
+sequenceDiagram
+    autonumber
+
+    actor User as User / Client
+    participant Nginx
+    participant API as Django REST API
+    participant Middleware
+    participant Auth as Authentication Service
+    participant OTP as OTP Service
+    participant Redis
+    participant SMS as SMS Provider
+    participant DB as PostgreSQL
+    participant Session as Session Manager
+    participant RBAC as Authorization Service
+    participant Celery
+    participant Worker as Celery Worker
+    participant Audit as Audit Logger
+
+    rect rgb(225,240,255)
+        Note over User,SMS: FLOW 1 - OTP REQUEST
+
+        User->>Nginx: POST /auth/otp/request
+        Nginx->>API: Forward HTTPS Request
+        API->>Middleware: Security / Rate Limit Checks
+        Middleware->>API: Request Validated
+        API->>OTP: request_otp(phone)
+
+        OTP->>Redis: Check OTP Rate Limit
+        Redis-->>OTP: Rate Limit Status
+
+        alt Rate limit exceeded
+            OTP-->>API: Too Many Requests
+            API-->>User: HTTP 429
+        else Request allowed
+            OTP->>OTP: Generate Secure OTP
+            OTP->>Redis: Store OTP + TTL + Attempts
+            Redis-->>OTP: Stored
+
+            OTP->>Celery: enqueue SMS task
+            Celery-->>OTP: Task ID
+            OTP-->>API: OTP Request Accepted
+            API-->>User: HTTP 202
+
+            Celery->>Worker: Execute SMS Task
+            Worker->>SMS: Send OTP
+            alt SMS successful
+                SMS-->>Worker: Delivery Accepted
+            else SMS failure
+                SMS-->>Worker: Error
+                Worker->>Celery: Retry / Failure Handling
+            end
+        end
+    end
+
+    rect rgb(225,250,230)
+        Note over User,DB: FLOW 2 - OTP VERIFICATION & LOGIN
+
+        User->>Nginx: POST /auth/otp/verify
+        Nginx->>API: Forward Request
+        API->>Middleware: Validate Request
+        Middleware->>API: Continue
+        API->>Auth: authenticate_with_otp(phone, code)
+        Auth->>OTP: verify_otp(phone, code)
+        OTP->>Redis: Get OTP Record
+        Redis-->>OTP: OTP Data
+
+        alt OTP does not exist or expired
+            OTP-->>Auth: Invalid / Expired OTP
+            Auth-->>API: Authentication Failed
+            API-->>User: HTTP 400 / 401
+        else OTP exists
+            OTP->>OTP: Compare OTP Securely
+
+            alt OTP is incorrect
+                OTP->>Redis: Increment Failed Attempts
+                OTP-->>Auth: Invalid OTP
+                Auth-->>API: Verification Failed
+                API-->>User: HTTP 401
+            else OTP is correct
+                OTP->>Redis: Delete / Consume OTP
+                OTP-->>Auth: Verification Successful
+
+                Auth->>DB: Find User by Phone
+
+                alt User exists
+                    DB-->>Auth: User Record
+                else New User
+                    Auth->>DB: Create Central User
+                    DB-->>Auth: New User ID
+                end
+
+                Auth->>Auth: Check Account Status
+
+                alt Account blocked / inactive
+                    Auth-->>API: Account Not Allowed
+                    API-->>User: HTTP 403
+                else Account active
+                    Auth->>Session: Django login(user)
+                    Session->>DB: Create / Update Session
+                    DB-->>Session: Session Key
+                    Session-->>Auth: Session Established
+
+                    Auth->>Audit: Record Login Event
+                    Auth-->>API: Authentication Successful
+                    API-->>Nginx: Response + Session Cookie
+                    Nginx-->>User: Set-Cookie (HttpOnly, Secure)
+                end
+            end
+        end
+    end
+
+    rect rgb(250,245,225)
+        Note over User,Audit: FLOW 3 - AUTHENTICATED API REQUEST
+
+        User->>Nginx: GET /users/me + Session Cookie
+        Nginx->>API: Forward Request
+        API->>Middleware: Resolve Session
+        Middleware->>Session: Validate Session
+        Session->>DB: Read Session
+        DB-->>Session: Session Data
+        Session-->>Middleware: Authenticated User
+        Middleware-->>API: request.user
+
+        API->>RBAC: Check Permission
+        RBAC->>DB: Load Roles / Permissions
+        DB-->>RBAC: Permission Data
+
+        alt Permission denied
+            RBAC-->>API: Access Denied
+            API-->>User: HTTP 403
+        else Permission granted
+            RBAC-->>API: Access Granted
+            API->>DB: Query User Data
+            DB-->>API: User Data
+            API->>Audit: Record Sensitive Action
+            API-->>User: HTTP 200 + JSON
+        end
+    end
+
+    rect rgb(245,235,255)
+        Note over User,DB: FLOW 4 - USER PROFILE MANAGEMENT
+
+        User->>Nginx: PATCH /users/me
+        Nginx->>API: Forward Request
+        API->>Middleware: Authenticate Session
+        Middleware-->>API: User Authenticated
+        API->>RBAC: Check Profile Update Permission
+        RBAC-->>API: Permission Result
+
+        alt Permission denied
+            API-->>User: HTTP 403
+        else Permission granted
+            API->>DB: Validate and Update Profile
+            DB-->>API: Updated Profile
+            API->>Audit: Record Profile Change
+            API-->>User: HTTP 200
+        end
+    end
+
+    rect rgb(255,235,230)
+        Note over User,DB: FLOW 5 - LOGOUT
+
+        User->>Nginx: POST /auth/logout
+        Nginx->>API: Forward Request
+        API->>Middleware: Validate Session
+        Middleware-->>API: Authenticated User
+        API->>Session: Django logout(user)
+        Session->>DB: Delete / Invalidate Session
+        DB-->>Session: Confirmed
+        Session-->>API: Logged Out
+        API->>Audit: Record Logout
+        API-->>User: Clear Session Cookie
+    end
+
+    rect rgb(235,245,245)
+        Note over API,Audit: FLOW 6 - AUDIT / BACKGROUND TASKS
+
+        API->>Audit: Record Important Event
+        Audit->>DB: Persist Audit Record
+        DB-->>Audit: Saved
+
+        API->>Celery: Schedule Background Task
+        Celery->>Worker: Execute Task
+        Worker->>DB: Read / Write Required Data
+        DB-->>Worker: Result
+        Worker->>Audit: Report Task Result
+    end
