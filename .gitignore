@@ -23,3 +23,5 @@ staticfiles/
 .idea/
 .vscode/
 **/migrations/**
+*.backup
+
