@@ -24,4 +24,4 @@ staticfiles/
 .vscode/
 **/migrations/**
 *.backup
-
+docker-compose.prod.yml
