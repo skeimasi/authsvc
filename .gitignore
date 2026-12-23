@@ -25,3 +25,4 @@ staticfiles/
 **/migrations/**
 *.backup
 docker-compose.prod.yml
+.env.production.example
